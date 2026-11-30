@@ -34,7 +34,10 @@ function createLabel(text: string): HTMLElement {
  * ColorMari: small labels over the drawing's top edge that turn with the view, so a player who turned or mirrored
  * the drawing still knows how it really lies:
  * - "This side up" at the top edge's corner that looks left, while the view is turned by more than 45 degrees
- * - "Gespiegelt (M)", itself mirrored, at the corner that looks right, while the view is mirrored (key M)
+ * - "Mirrored", itself mirrored, at the corner that looks right, while the view is mirrored
+ *
+ * The texts are the page's (`setTexts`: its language, and the key that mirrors, which the player may change); these
+ * English ones stand until it sets them.
  *
  * DOM elements of the easel only: not drawn into the canvas, never recorded, rendered or exported. Their size stays
  * the same at every zoom.
@@ -46,7 +49,7 @@ export class EaselViewLabels {
 
   constructor() {
     this.upEl = createLabel('This side up');
-    this.mirroredEl = createLabel('Gespiegelt (M)');
+    this.mirroredEl = createLabel('Mirrored');
     // A wrapper without a size at the easel's top left corner: the labels are placed from there.
     this.rootEl = BB.el({
       css: {
@@ -57,6 +60,12 @@ export class EaselViewLabels {
       },
     });
     this.rootEl.append(this.upEl, this.mirroredEl);
+  }
+
+  /** The labels' texts, in the page's language. */
+  setTexts(texts: { up: string; mirrored: string }): void {
+    this.upEl.textContent = texts.up;
+    this.mirroredEl.textContent = texts.mirrored;
   }
 
   getElement(): HTMLElement {

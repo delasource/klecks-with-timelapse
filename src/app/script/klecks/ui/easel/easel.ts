@@ -1031,6 +1031,14 @@ export class Easel<GToolId extends string> {
     }
 
     /**
+     * ColorMari: the texts of the labels over the drawing ("This side up", "Mirrored" - `easel-view-labels.ts`), in
+     * the page's language and with the key that mirrors.
+     */
+    setViewLabelTexts(texts: { up: string; mirrored: string }): void {
+        this.viewLabels.setTexts(texts);
+    }
+
+    /**
      * ColorMari: true = the zoom keys and the keys holding a temporary tool are the caller's (the headless app's
      * keymap, which players can change): the easel no longer reads them and is told through `setTempTriggerHeld`.
      */

@@ -1909,6 +1909,14 @@ export class KlHeadlessApp {
   }
 
   /**
+   * ColorMari: the texts of the labels the easel lays over a turned or mirrored view, in the page's language - the
+   * mirrored one with the player's key for mirroring.
+   */
+  setViewLabelTexts(texts: { up: string; mirrored: string }): void {
+    this.easel.setViewLabelTexts(texts);
+  }
+
+  /**
    * ColorMari: which key combination does what (the player's own keymap, else `DEFAULT_KL_KEYMAP`). Keys held
    * when it changes are let go.
    */
