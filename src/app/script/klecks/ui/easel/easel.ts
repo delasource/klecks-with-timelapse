@@ -110,6 +110,9 @@ export class Easel<GToolId extends string> {
     // ColorMari: a game controller is the only input (controller mode) - the DOM's pointers, wheel and keys are
     // ignored, only `injectPointer` reaches the tools.
     private isExternalInputOnly: boolean = false;
+    // ColorMari: the headless app's keymap handles zoom (+/-) and the held tools (space, alt, r, z) - the easel's own
+    // keys for them are off, `setTempTriggerHeld` is called instead. The arrows stay the easel's.
+    private isKeymapExternal: boolean = false;
     // ColorMari: false = a finger does not reach the tools (pen only); gestures of the chain (pinch, n-finger taps,
     // double tap) still work, they are handled before the chain's end.
     private isTouchInputAllowed: boolean = true;
@@ -578,7 +581,7 @@ export class Easel<GToolId extends string> {
                     return;
                 }
 
-                if (comboStr === 'plus' || comboStr === 'equals') {
+                if (!this.isKeymapExternal && (comboStr === 'plus' || comboStr === 'equals')) {
                     const oldScale = this.getTransform().scale;
                     const newScale = zoomByStep(
                         oldScale,
@@ -586,7 +589,7 @@ export class Easel<GToolId extends string> {
                     );
                     this.scale(newScale / oldScale);
                 }
-                if (comboStr === 'minus') {
+                if (!this.isKeymapExternal && comboStr === 'minus') {
                     const oldScale = this.getTransform().scale;
                     const newScale = zoomByStep(
                         oldScale,
@@ -623,6 +626,7 @@ export class Easel<GToolId extends string> {
                 // activate temporary tool
                 TEMP_TRIGGERS_KEYS.forEach((keyTrigger) => {
                     if (
+                        !this.isKeymapExternal && // ColorMari
                         comboStr === keyTrigger &&
                         this.toolsMap[this.toolId].blockTrigger !== keyTrigger
                     ) {
@@ -641,6 +645,7 @@ export class Easel<GToolId extends string> {
                 // turn off temporary tool again
                 TEMP_TRIGGERS_KEYS.forEach((keyTrigger) => {
                     if (
+                        !this.isKeymapExternal && // ColorMari
                         keyStr === keyTrigger &&
                         this.toolsMap[this.toolId].blockTrigger !== keyTrigger
                     ) {
@@ -1023,6 +1028,42 @@ export class Easel<GToolId extends string> {
      */
     setExternalInputOnly(b: boolean): void {
         this.isExternalInputOnly = b;
+    }
+
+    /**
+     * ColorMari: true = the zoom keys and the keys holding a temporary tool are the caller's (the headless app's
+     * keymap, which players can change): the easel no longer reads them and is told through `setTempTriggerHeld`.
+     */
+    setKeymapExternal(b: boolean): void {
+        this.isKeymapExternal = b;
+    }
+
+    /**
+     * ColorMari: a key holding a temporary tool went down (true) or up (false) - what the easel does for space,
+     * alt, r and z itself unless `setKeymapExternal`. A tool may block a trigger (`blockTrigger`).
+     */
+    setTempTriggerHeld(trigger: (typeof TEMP_TRIGGERS_KEYS)[number], isHeld: boolean): void {
+        if (this.toolsMap[this.toolId].blockTrigger === trigger) {
+            return;
+        }
+        if (isHeld) {
+            if (this.isFrozen || this.isReadOnly || this.isExternalInputOnly) {
+                return;
+            }
+            this.pushTempTool(this.tempTools[trigger]);
+        } else {
+            this.popTempTool(this.tempTools[trigger]);
+        }
+    }
+
+    /**
+     * ColorMari: one zoom step in (+1) or out (-1), as the easel's + and - keys; Shift held = a finer step.
+     */
+    zoomStep(direction: 1 | -1): void {
+        const oldScale = this.getTransform().scale;
+        const step = this.keyListener.isPressed('shift') ? 1 / 8 : 1 / 4;
+        const newScale = zoomByStep(oldScale, direction * step);
+        this.scale(newScale / oldScale);
     }
 
     /**
