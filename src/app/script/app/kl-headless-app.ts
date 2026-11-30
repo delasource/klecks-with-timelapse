@@ -111,6 +111,20 @@ export type TKlToolId =
 
 export type TKlBrushId = keyof typeof BRUSHES;
 
+/**
+ * The brushes in the order the D2 UI shows them (`ui/D2Tools/brush-switcher.tsx` builds its buttons from this
+ * list), which is also the order the brush shortcut (B) goes through them. The eraser is not among them: it has a
+ * key of its own. Upstream's `BRUSHES` is ordered otherwise and stays untouched (a fork file decides the order).
+ */
+export const KL_BRUSH_ORDER: readonly Exclude<TKlBrushId, 'EraserBrush'>[] = [
+  'PenBrush',
+  'BlendBrush',
+  'SmudgeBrush',
+  'ChemyBrush',
+  'PixelBrush',
+  'SketchyBrush',
+];
+
 export type TKlHeadlessUiState = {
   isColorPickerEnabled: boolean;
   canUndo: boolean;
@@ -613,9 +627,9 @@ export class KlHeadlessApp {
     if (this.uiState.currentBrushId === 'EraserBrush') {
       return this.lastNonEraserBrushId;
     }
-    const keyArr = Object.keys(this.brushes).filter(item => item !== 'EraserBrush') as TKlBrushId[];
-    const i = keyArr.findIndex(item => item === this.uiState.currentBrushId);
-    return keyArr[(i + 1) % keyArr.length];
+    // the order of the UI's buttons, not of upstream's brush registry (Object.keys(this.brushes))
+    const i = KL_BRUSH_ORDER.findIndex(item => item === this.uiState.currentBrushId);
+    return KL_BRUSH_ORDER[(i + 1) % KL_BRUSH_ORDER.length];
   }
 
   private propagateUndoRedoChanges(type: THistoryExecutionType, composedBefore: THistoryEntryDataComposed) {
