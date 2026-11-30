@@ -79,6 +79,7 @@ import { LayerHeadlessController } from './layer-headless-controller';
 import { getDefaultProjectOptions } from './default-project';
 import { IHeadlessOverlayActions, ReferenceOverlay } from '../klecks/ui/easel/reference-overlay';
 import { EaselOverlay } from '../klecks/ui/easel/tools/easel-overlay';
+import { stepBrushSize } from './brush-size-step';
 
 // Constant for ColorMari, this effectivly disables the "transparency chessboard"
 const USE_WHITE_BACKDROP_INSTEAD_OF_WHITE_LAYER0 = true;
@@ -1320,13 +1321,12 @@ export class KlHeadlessApp {
         }
 
         // ----- brush
+        // steps that grow with the size (brush-size-step.ts): fine for a thin brush, tens for a big one
         if (comboStr === 'sqbr_open' && rules.brushSize) {
-          const changeVal = Math.max(0.005, 0.03 / this.easel.getTransform().scale);
-          this.updateBrushConfig(old => ({ size: old.size - changeVal }));
+          this.updateBrushConfig(old => ({ size: stepBrushSize(old.size, -1) }));
         }
         if (comboStr === 'sqbr_close' && rules.brushSize) {
-          const changeVal = Math.max(0.005, 0.03 / this.easel.getTransform().scale);
-          this.updateBrushConfig(old => ({ size: old.size + changeVal }));
+          this.updateBrushConfig(old => ({ size: stepBrushSize(old.size, 1) }));
         }
         if (/^[0-9]$/.test(comboStr) && !isRepeat) {
           // the brush's opacity in tens, as in most drawing programs: 1 = 10 %, … 9 = 90 %, 0 = 100 %
