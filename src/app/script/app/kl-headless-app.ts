@@ -3,7 +3,7 @@ import { canvasToBlob, freeCanvas } from '../bb/base/canvas';
 import { el, isInputFocused } from '../bb/base/ui';
 import { ColorConverter, HSV, RGB } from '../bb/color/color';
 import { EventChain } from '../bb/input/event-chain/event-chain';
-import { KeyListener, sameKeys } from '../bb/input/key-listener';
+import { KeyListener } from '../bb/input/key-listener';
 import { getSelectionPath2d } from '../bb/multi-polygon/get-selection-path-2d';
 import { BRUSHES, TBrushClassTypes, TBrushConfigTypes } from '../klecks/brushes/brushes';
 import { TPixelBrushConfig } from '../klecks/brushes/pixel-brush';
@@ -74,6 +74,17 @@ import { LANG } from '../language/language';
 import { IHeadlessLayerControllerActions } from './kl-headless-layer-types';
 import { IHeadlessFilterActions, KlHeadlessFilter } from './kl-headless-filter';
 import { KlHeadlessSelect } from './kl-headless-select';
+import {
+  comboFromKeyEvent,
+  DEFAULT_KL_KEYMAP,
+  isHoldAction,
+  KL_HOLD_TRIGGERS,
+  KL_KEYBOARD_LAYOUT,
+  KlKeymapIndex,
+  TKlHoldAction,
+  TKlKeymap,
+  TKlPressAction,
+} from './kl-keymap';
 import { IHeadlessSelectActions } from './kl-headless-select-types';
 import { LayerHeadlessController } from './layer-headless-controller';
 import { getDefaultProjectOptions } from './default-project';
@@ -374,6 +385,11 @@ export class KlHeadlessApp {
   private readonly featureConfiguration: TKlFeatureConfiguration = {};
   private readonly keyListener: KeyListener;
   private shortcutRules: TKlShortcutRules = { ...DEFAULT_SHORTCUT_RULES };
+  /** ColorMari: which key does what (`setKeymap`), asked at every key press. */
+  private keymapIndex = new KlKeymapIndex(DEFAULT_KL_KEYMAP as TKlKeymap);
+  private isKeymapReadOnly = false;
+  /** ColorMari: the keys holding a temporary tool right now - `KeyboardEvent.code` (else the key) -> trigger. */
+  private readonly heldKeys = new Map<string, (typeof KL_HOLD_TRIGGERS)[TKlHoldAction]>();
   private readonly overlay: ReferenceOverlay;
 
   private readonly stampPicture: ((png: Blob) => Promise<Blob>) | undefined;
@@ -1224,221 +1240,15 @@ export class KlHeadlessApp {
       this.easel.setIsFrozen(count > 0);
     });
 
-    this.keyListener = new KeyListener({
-      onDown: (keyStr, event, comboStr, isRepeat) => {
-        if (DIALOG_COUNTER.get() > 0 || isTypingFocused()) {
-          return;
-        }
-
-        if (this.isDrawing() || p.isReadOnly === true || this.isExternalInputOnly) {
-          return;
-        }
-
-        // Selecting the text of the whole page is never what is meant over the canvas.
-        if (['ctrl+a', 'cmd+a'].includes(comboStr)) {
-          event.preventDefault();
-        }
-
-        // Every shortcut below asks the rules of the game first (`setShortcutRules`): the UI
-        // hides what a game does not allow, and a key must not reach it either.
-        const rules = this.shortcutRules;
-        if (!rules.enabled) {
-          return;
-        }
-        const isCtrl = (key: string) => comboStr === 'ctrl+' + key || comboStr === 'cmd+' + key;
-
-        // ----- view
-        if (comboStr === 'home' || isCtrl('0')) {
-          event.preventDefault(); // Ctrl+0 would reset the browser's zoom
-          this.easel.fitTransform();
-        }
-        if (comboStr === 'end') {
-          this.easel.resetTransform();
-        }
-        if (comboStr === 'm' && !isRepeat) {
-          // mirrors the view only, the drawing stays as it is
-          event.preventDefault();
-          this.easel.setIsMirrored(!this.easel.getIsMirrored());
-        }
-
-        // ----- history
-        if (isCtrl('z')) {
-          event.preventDefault();
-          if (rules.undo) this.undo();
-        }
-        if (
-          isCtrl('y') ||
-          ((sameKeys('ctrl+shift+z', comboStr) || sameKeys('cmd+shift+z', comboStr)) && keyStr === 'z')
-        ) {
-          event.preventDefault();
-          if (rules.undo) this.redo();
-        }
-
-        // ----- the picture leaves the engine
-        if (isCtrl('s')) {
-          event.preventDefault(); // never the browser's "save page"
-          if (rules.export && !isRepeat) {
-            this.applyUncommitted();
-            this.savePictureToComputer();
-          }
-        }
-        if (isCtrl('c') && rules.export && !isRepeat) {
-          event.preventDefault();
-          this.applyUncommitted();
-          this.copyPictureToClipboard();
-        }
-
-        // ----- selection
-        if (isCtrl('a') && rules.select && !isRepeat) {
-          this.takeSelectTool();
-          this.klAppSelect.selectAll();
-        }
-        if (isCtrl('d') && rules.select && !isRepeat) {
-          event.preventDefault(); // Ctrl+D would bookmark the page
-          this.applyUncommitted();
-          if (this.klCanvas.getSelection()) {
-            this.klAppSelect.resetSelection();
-            this.showStatusMessageCallback(LANG('select-deselect'));
-          }
-        }
-
-        // ----- a whole layer at once: only where an undo can take it back
-        if (comboStr === 'enter') {
-          if (!this.applyUncommitted() && rules.fills && rules.undo) {
-            this.klCanvas.layerFill(this.currentLayer.index, this.uiState.primaryColorRgb, undefined, true);
-            this.showStatusMessageCallback(
-              this.klCanvas.getSelection() ? LANG('filled-selected-area') : LANG('filled')
-            );
-          }
-        }
-        if (comboStr === 'esc') {
-          if (this.discardUncommitted()) {
-            event.preventDefault();
-          }
-        }
-        if (['delete', 'backspace'].includes(comboStr) && rules.undo && !isRepeat) {
-          this.clearLayer(true);
-        }
-
-        // ----- brush
-        // steps that grow with the size (brush-size-step.ts): fine for a thin brush, tens for a big one
-        if (comboStr === 'sqbr_open' && rules.brushSize) {
-          this.updateBrushConfig(old => ({ size: stepBrushSize(old.size, -1) }));
-        }
-        if (comboStr === 'sqbr_close' && rules.brushSize) {
-          this.updateBrushConfig(old => ({ size: stepBrushSize(old.size, 1) }));
-        }
-        if (/^[0-9]$/.test(comboStr) && !isRepeat) {
-          // the brush's opacity in tens, as in most drawing programs: 1 = 10 %, … 9 = 90 %, 0 = 100 %
-          const opacity = comboStr === '0' ? 1 : Number(comboStr) / 10;
-          this.updateBrushConfig(old => ('opacity' in old ? { opacity } : null));
-          this.showStatusMessageCallback(`${LANG('opacity')}: ${Math.round(opacity * 100)} %`);
-        }
-        if (comboStr === 'shift+e' && !isRepeat) {
-          if (!rules.brushTypes) return; // no key matches anything below
-          event.preventDefault();
-          this.updateBrushConfig(old => {
-            return 'isEraser' in old ? { isEraser: !old.isEraser } : null;
-          });
-        } else if (comboStr === 'e' && !isRepeat) {
-          event.preventDefault();
-          this.setTool('brush');
-          this.setCurrentBrush('EraserBrush');
-        }
-        if (['shift+b', 'b'].includes(comboStr) && !isRepeat) {
-          event.preventDefault();
-          const prevMode = this.easel.getTool();
-          this.setTool('brush');
-          if (!rules.brushTypes) {
-            // only back from the eraser to the brush, no other brush
-            if (this.uiState.currentBrushId === 'EraserBrush') this.setCurrentBrush(-1);
-          } else if (prevMode === 'brush') {
-            if (event.shiftKey) {
-              // Only toggle between Pen and Blend
-              if (this.uiState.currentBrushId == 'PenBrush') this.setCurrentBrush('BlendBrush');
-              else this.setCurrentBrush('PenBrush');
-            } else {
-              // Switch through
-              this.setCurrentBrush(this.getNextBrushId());
-            }
-          } else if (this.uiState.currentBrushId === 'EraserBrush') {
-            this.setCurrentBrush(-1);
-          }
-        }
-
-        // ----- colours
-        if (comboStr === 'i' && !isRepeat) {
-          event.preventDefault();
-          this.setTool('eyedropper');
-        }
-        if (comboStr === 'x' && rules.secondaryColor && !isRepeat) {
-          event.preventDefault();
-          // Swap primary and secondary color
-          this.setColors(this.uiState.secondaryColorRgb, this.uiState.primaryColorRgb);
-        }
-        if (comboStr === 'd' && !isRepeat) {
-          event.preventDefault();
-          // back to black and white - or to black only, where the secondary colour is hidden
-          this.setColors(
-            { r: 0, g: 0, b: 0 },
-            rules.secondaryColor ? { r: 255, g: 255, b: 255 } : this.uiState.secondaryColorRgb
-          );
-        }
-
-        // ----- tools
-        if (comboStr === 'g' && rules.fills && !isRepeat) {
-          event.preventDefault();
-          this.setTool(this.easel.getTool() === 'paintBucket' ? 'gradient' : 'paintBucket');
-        }
-        /*if (comboStr === 't') {
-            event.preventDefault();
-            this.applyUncommitted();
-            this.easel.setTool('text');
-            this.uiState.tool = 'text';
-            this.updateUi();
-        }*/
-        if (comboStr === 'u' && rules.shapes && !isRepeat) {
-          event.preventDefault();
-          this.setTool('shape');
-        }
-        if (comboStr === 'l' && rules.select && !isRepeat) {
-          event.preventDefault();
-          if (this.uiState.tool == 'select') {
-            // Toggle between select and transform
-            if (this.klAppSelect.getCurrentMode() == 'select' && this.klAppSelect.getState().hasSelection) {
-              this.klAppSelect.setTransformMode();
-            } else {
-              this.klAppSelect.setSelectMode();
-            }
-          } else {
-            this.takeSelectTool();
-          }
-        }
-
-        // ----- layers: page up = the one above, page down = the one below
-        if ((comboStr === 'pageup' || comboStr === 'pagedown') && rules.layers) {
-          event.preventDefault(); // no scrolling of the page
-          const state = this.layerController.getState();
-          const index = state.activeLayerIndex + (comboStr === 'pageup' ? 1 : -1);
-          if (index >= 0 && index < state.layers.length) {
-            this.layerController.setActiveLayer(index);
-            this.showStatusMessageCallback(`${LANG('layers-active-layer')}: ${state.layers[index].name}`);
-          }
-        }
-
-        if (comboStr === 'alt+F13') {
-          // Rotate right
-          event.preventDefault();
-          this.easel.setAngleDeg(2, true);
-        }
-        if (comboStr === 'alt+F14') {
-          // Rotate left
-          event.preventDefault();
-          this.easel.setAngleDeg(-2, true);
-        }
-      },
-      onUp: (keyStr, event) => {},
-    });
+    // The KeyListener keeps track of the modifiers (Shift for straight lines, Ctrl in the eyedropper). The
+    // shortcuts themselves are the keymap's (`kl-keymap.ts`), which players can change: read here, on the
+    // document, for any key - the KeyListener only reports a fixed list of keys.
+    this.keyListener = new KeyListener({});
+    this.isKeymapReadOnly = p.isReadOnly === true;
+    this.easel.setKeymapExternal(true);
+    document.addEventListener('keydown', this.onKeymapKeyDown);
+    document.addEventListener('keyup', this.onKeymapKeyUp);
+    window.addEventListener('blur', this.releaseHeldKeys);
 
     // Register replay handlers if recorder is enabled
     if (this.klRecorder) {
@@ -2099,6 +1909,303 @@ export class KlHeadlessApp {
   }
 
   /**
+   * ColorMari: which key combination does what (the player's own keymap, else `DEFAULT_KL_KEYMAP`). Keys held
+   * when it changes are let go.
+   */
+  setKeymap(keymap: TKlKeymap): void {
+    this.releaseHeldKeys();
+    this.keymapIndex = new KlKeymapIndex(keymap);
+  }
+
+  /** ColorMari: a key went down on the page - the keymap's action, or one of the fixed keys. */
+  private readonly onKeymapKeyDown = (event: KeyboardEvent): void => {
+    KL_KEYBOARD_LAYOUT.learn(event);
+    if (DIALOG_COUNTER.get() > 0 || isTypingFocused()) {
+      return;
+    }
+    if (this.isKeymapReadOnly || this.isExternalInputOnly) {
+      return;
+    }
+    const combo = comboFromKeyEvent(event);
+    if (!combo) return;
+    const action = this.keymapIndex.actionOf(combo);
+    const isRepeat = event.repeat;
+
+    // ----- the view: also while drawing and while the layout is disabled, as the easel's keys always did
+    if (action && isHoldAction(action)) {
+      if (!isRepeat) {
+        const trigger = KL_HOLD_TRIGGERS[action];
+        this.heldKeys.set(event.code || combo.key, trigger);
+        this.easel.setTempTriggerHeld(trigger, true);
+      }
+      return;
+    }
+    if (action === 'zoomIn' || action === 'zoomOut') {
+      event.preventDefault(); // Ctrl with + or - would zoom the page
+      this.easel.zoomStep(action === 'zoomIn' ? 1 : -1);
+      return;
+    }
+
+    if (this.isDrawing()) {
+      return;
+    }
+    // Selecting the text of the whole page is never what is meant over the canvas.
+    if (combo.ctrl && combo.key === 'a' && !combo.alt && !combo.shift) {
+      event.preventDefault();
+    }
+
+    // Every shortcut below asks the rules of the game first (`setShortcutRules`): the UI
+    // hides what a game does not allow, and a key must not reach it either.
+    const rules = this.shortcutRules;
+    if (!rules.enabled) {
+      return;
+    }
+
+    // ----- fixed: Enter and Esc finish a transformation first; only then are they the keymap's
+    const plain = !combo.ctrl && !combo.alt && !combo.shift;
+    if (plain && combo.key === 'enter' && this.applyUncommitted()) {
+      return;
+    }
+    if (plain && combo.key === 'escape' && this.discardUncommitted()) {
+      event.preventDefault();
+      return;
+    }
+    // fixed: a pen tablet's remote turns the view (sent as Alt+F13 / Alt+F14)
+    if (!action && combo.alt && !combo.ctrl && !combo.shift && (combo.key === 'f13' || combo.key === 'f14')) {
+      event.preventDefault();
+      this.easel.setAngleDeg(combo.key === 'f13' ? 2 : -2, true);
+      return;
+    }
+
+    if (action && action !== 'overview') {
+      this.runShortcut(action, event, isRepeat);
+    }
+  };
+
+  /** ColorMari: a key went up - the end of a held temporary tool. */
+  private readonly onKeymapKeyUp = (event: KeyboardEvent): void => {
+    if (event.key === 'Meta') {
+      // macOS sends no keyup for keys let go while Cmd is held
+      this.releaseHeldKeys();
+      return;
+    }
+    const combo = comboFromKeyEvent(event);
+    const id = event.code || combo?.key;
+    const trigger = id === undefined ? undefined : this.heldKeys.get(id);
+    if (id !== undefined && trigger) {
+      this.heldKeys.delete(id);
+      this.easel.setTempTriggerHeld(trigger, false);
+    }
+  };
+
+  /** ColorMari: lets go of every held temporary tool (the window lost focus, the keymap changed). */
+  private readonly releaseHeldKeys = (): void => {
+    const triggers = [...this.heldKeys.values()];
+    this.heldKeys.clear();
+    triggers.forEach(trigger => this.easel.setTempTriggerHeld(trigger, false));
+  };
+
+  /** ColorMari: what each action of the keymap does - asked after the rules' `enabled`. */
+  private runShortcut(action: TKlPressAction, event: KeyboardEvent, isRepeat: boolean): void {
+    const rules = this.shortcutRules;
+    const opacityMatch = /^opacity(\d+)$/.exec(action);
+    if (opacityMatch) {
+      if (isRepeat) return;
+      // the brush's opacity in tens, as in most drawing programs
+      const opacity = Number(opacityMatch[1]) / 100;
+      this.updateBrushConfig(old => ('opacity' in old ? { opacity } : null));
+      this.showStatusMessageCallback(`${LANG('opacity')}: ${Math.round(opacity * 100)} %`);
+      return;
+    }
+
+    switch (action) {
+      // ----- view
+      case 'fit':
+        event.preventDefault(); // Ctrl+0 would reset the browser's zoom
+        this.easel.fitTransform();
+        return;
+      case 'actualSize':
+        event.preventDefault();
+        this.easel.resetTransform();
+        return;
+      case 'mirror':
+        if (isRepeat) return;
+        // mirrors the view only, the drawing stays as it is
+        event.preventDefault();
+        this.easel.setIsMirrored(!this.easel.getIsMirrored());
+        return;
+
+      // ----- history
+      case 'undo':
+        event.preventDefault();
+        if (rules.undo) this.undo();
+        return;
+      case 'redo':
+        event.preventDefault();
+        if (rules.undo) this.redo();
+        return;
+
+      // ----- the picture leaves the engine
+      case 'save':
+        event.preventDefault(); // never the browser's "save page"
+        if (rules.export && !isRepeat) {
+          this.applyUncommitted();
+          this.savePictureToComputer();
+        }
+        return;
+      case 'copy':
+        if (rules.export && !isRepeat) {
+          event.preventDefault();
+          this.applyUncommitted();
+          this.copyPictureToClipboard();
+        }
+        return;
+
+      // ----- selection
+      case 'selectAll':
+        event.preventDefault();
+        if (rules.select && !isRepeat) {
+          this.takeSelectTool();
+          this.klAppSelect.selectAll();
+        }
+        return;
+      case 'deselect':
+        if (rules.select && !isRepeat) {
+          event.preventDefault(); // Ctrl+D would bookmark the page
+          this.applyUncommitted();
+          if (this.klCanvas.getSelection()) {
+            this.klAppSelect.resetSelection();
+            this.showStatusMessageCallback(LANG('select-deselect'));
+          }
+        }
+        return;
+
+      // ----- a whole layer at once: only where an undo can take it back
+      case 'fillLayer':
+        if (rules.fills && rules.undo && !isRepeat) {
+          event.preventDefault();
+          // a transformation open: the key finishes it, as Enter always did - the next press fills
+          if (this.applyUncommitted()) return;
+          this.klCanvas.layerFill(this.currentLayer.index, this.uiState.primaryColorRgb, undefined, true);
+          this.showStatusMessageCallback(this.klCanvas.getSelection() ? LANG('filled-selected-area') : LANG('filled'));
+        }
+        return;
+      case 'clearLayer':
+        if (rules.undo && !isRepeat) {
+          event.preventDefault(); // Backspace once went back a page
+          this.clearLayer(true);
+        }
+        return;
+
+      // ----- brush
+      case 'sizeDown':
+      case 'sizeUp':
+        if (rules.brushSize) {
+          event.preventDefault();
+          // steps that grow with the size (brush-size-step.ts): fine for a thin brush, tens for a big one
+          const direction = action === 'sizeUp' ? 1 : -1;
+          this.updateBrushConfig(old => ({ size: stepBrushSize(old.size, direction) }));
+        }
+        return;
+      case 'brushErases':
+        if (isRepeat || !rules.brushTypes) return;
+        event.preventDefault();
+        this.updateBrushConfig(old => ('isEraser' in old ? { isEraser: !old.isEraser } : null));
+        return;
+      case 'toolEraser':
+        if (isRepeat) return;
+        event.preventDefault();
+        this.setTool('brush');
+        this.setCurrentBrush('EraserBrush');
+        return;
+      case 'toolBrush':
+      case 'toolPenBlend': {
+        if (isRepeat) return;
+        event.preventDefault();
+        const prevMode = this.easel.getTool();
+        this.setTool('brush');
+        if (!rules.brushTypes) {
+          // only back from the eraser to the brush, no other brush
+          if (this.uiState.currentBrushId === 'EraserBrush') this.setCurrentBrush(-1);
+        } else if (prevMode === 'brush') {
+          if (action === 'toolPenBlend') {
+            // only toggle between Pen and Blend
+            if (this.uiState.currentBrushId == 'PenBrush') this.setCurrentBrush('BlendBrush');
+            else this.setCurrentBrush('PenBrush');
+          } else {
+            // switch through
+            this.setCurrentBrush(this.getNextBrushId());
+          }
+        } else if (this.uiState.currentBrushId === 'EraserBrush') {
+          this.setCurrentBrush(-1);
+        }
+        return;
+      }
+
+      // ----- colours
+      case 'toolEyedropper':
+        if (isRepeat) return;
+        event.preventDefault();
+        this.setTool('eyedropper');
+        return;
+      case 'swapColors':
+        if (!rules.secondaryColor || isRepeat) return;
+        event.preventDefault();
+        this.setColors(this.uiState.secondaryColorRgb, this.uiState.primaryColorRgb);
+        return;
+      case 'defaultColors':
+        if (isRepeat) return;
+        event.preventDefault();
+        // back to black and white - or to black only, where the secondary colour is hidden
+        this.setColors(
+          { r: 0, g: 0, b: 0 },
+          rules.secondaryColor ? { r: 255, g: 255, b: 255 } : this.uiState.secondaryColorRgb
+        );
+        return;
+
+      // ----- tools
+      case 'toolFill':
+        if (!rules.fills || isRepeat) return;
+        event.preventDefault();
+        this.setTool(this.easel.getTool() === 'paintBucket' ? 'gradient' : 'paintBucket');
+        return;
+      case 'toolShape':
+        if (!rules.shapes || isRepeat) return;
+        event.preventDefault();
+        this.setTool('shape');
+        return;
+      case 'toolSelect':
+        if (!rules.select || isRepeat) return;
+        event.preventDefault();
+        if (this.uiState.tool == 'select') {
+          // toggle between select and transform
+          if (this.klAppSelect.getCurrentMode() == 'select' && this.klAppSelect.getState().hasSelection) {
+            this.klAppSelect.setTransformMode();
+          } else {
+            this.klAppSelect.setSelectMode();
+          }
+        } else {
+          this.takeSelectTool();
+        }
+        return;
+
+      // ----- layers: up = the one above, down = the one below
+      case 'layerUp':
+      case 'layerDown': {
+        if (!rules.layers) return;
+        event.preventDefault(); // no scrolling of the page
+        const state = this.layerController.getState();
+        const index = state.activeLayerIndex + (action === 'layerUp' ? 1 : -1);
+        if (index >= 0 && index < state.layers.length) {
+          this.layerController.setActiveLayer(index);
+          this.showStatusMessageCallback(`${LANG('layers-active-layer')}: ${state.layers[index].name}`);
+        }
+        return;
+      }
+    }
+  }
+
+  /**
    * How strongly a stroke is smoothed while it is drawn (Klecks' stabilizer, in finer steps): 0 = off, 1 (default)
    * to `MAX_STABILIZER`, see `stabilizerToSmoothing`. The smoothing sits in front of the recorder, so the
    * recording holds the smoothed points - a replay draws them as they were, whatever level it runs with, and
@@ -2187,6 +2294,9 @@ export class KlHeadlessApp {
     this.easel.destroy();
     this.klCanvas.destroy();
     this.keyListener.destroy();
+    document.removeEventListener('keydown', this.onKeymapKeyDown);
+    document.removeEventListener('keyup', this.onKeymapKeyUp);
+    window.removeEventListener('blur', this.releaseHeldKeys);
   }
 
   on(eventType: TUiEventType, handler: TUiEventHandler): void {

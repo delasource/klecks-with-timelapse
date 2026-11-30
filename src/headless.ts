@@ -10,6 +10,8 @@ import './app/script/bb/bb';
 export { ColorConverter } from './app/script/bb/color/color';
 
 export * from './app/script/app/kl-headless-app';
+// ColorMari: the keyboard shortcuts as data (the player's own keymap)
+export * from './app/script/app/kl-keymap';
 
 export type {
   TKlProject,
